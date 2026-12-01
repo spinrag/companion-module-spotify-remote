@@ -16,7 +16,7 @@ import { UpgradeScripts } from './upgrades.js'
 import { authorizationCodeGrant, GenerateAuthorizeUrl, refreshAccessToken } from './api/auth.js'
 import { getMyCurrentPlaybackState } from './api/playback.js'
 import { formatApiError, isInvalidGrantError, isRateLimitError, RequestOptionsBase } from './api/util.js'
-import { parseRetryAfter, PollOutcome, PollScheduler } from './poll-scheduler.js'
+import { formatDelay, parseRetryAfter, PollOutcome, PollScheduler, rateLimitStatusMessage } from './poll-scheduler.js'
 
 const AUTH_SCOPES = [
 	'user-read-playback-state',
@@ -46,9 +46,8 @@ class SpotifyInstance extends InstanceBase<DeviceConfig> implements SpotifyInsta
 			idleMs: this.config.idlePollInterval * 1000,
 		}),
 		onRateLimited: (delayMs) => {
-			const seconds = Math.ceil(delayMs / 1000)
-			this.log('warn', `Rate limited by Spotify, pausing polling for ${seconds} s`)
-			this.updateStatus(InstanceStatus.UnknownWarning, `Rate limited by Spotify, retrying in ${seconds} s`)
+			this.log('warn', `Rate limited by Spotify, pausing polling for ${formatDelay(delayMs)}`)
+			this.updateStatus(InstanceStatus.UnknownWarning, rateLimitStatusMessage(delayMs))
 		},
 	})
 
@@ -179,8 +178,13 @@ class SpotifyInstance extends InstanceBase<DeviceConfig> implements SpotifyInsta
 	}
 
 	override updateStatus(status: InstanceStatus, message?: string | null): void {
-		// Override the implementation so that when the auth checks say 'ok' we can hijack it and report a status based on the selected device
-		if (status === InstanceStatus.Ok && !this.config.deviceId) {
+		// While polling is paused for a rate limit, keep that warning visible. Otherwise a token refresh
+		// (for example after a config change) would replace it with Ok or 'No playout device selected'.
+		// When the auth checks say 'ok', report a status based on the selected device.
+		const rateLimitRemainingMs = this.pollScheduler?.rateLimitRemainingMs ?? 0
+		if (rateLimitRemainingMs > 0 && (status === InstanceStatus.Ok || status === InstanceStatus.Connecting)) {
+			super.updateStatus(InstanceStatus.UnknownWarning, rateLimitStatusMessage(rateLimitRemainingMs))
+		} else if (status === InstanceStatus.Ok && !this.config.deviceId) {
 			super.updateStatus(InstanceStatus.BadConfig, 'No playout device selected')
 		} else {
 			super.updateStatus(status, message)

@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
 	BACKOFF_MAX_MS,
 	BACKOFF_MIN_MS,
+	formatDelay,
 	parseRetryAfter,
 	PollOutcome,
 	PollScheduler,
 	QUICK_POLL_MS,
+	rateLimitStatusMessage,
 } from '../poll-scheduler.js'
 
 const ACTIVE_MS = 3000
@@ -247,5 +249,27 @@ describe('parseRetryAfter', () => {
 		expect(parseRetryAfter('')).toBeUndefined()
 		expect(parseRetryAfter('soon')).toBeUndefined()
 		expect(parseRetryAfter('-5')).toBeUndefined()
+	})
+})
+
+describe('formatDelay', () => {
+	it('formats seconds, minutes and hours', () => {
+		expect(formatDelay(0)).toBe('0 s')
+		expect(formatDelay(45_000)).toBe('45 s')
+		expect(formatDelay(59_001)).toBe('1 min')
+		expect(formatDelay(60_000)).toBe('1 min')
+		expect(formatDelay(12 * 60_000)).toBe('12 min')
+		expect(formatDelay(60 * 60_000)).toBe('1 h')
+		expect(formatDelay(41_267_000)).toBe('11 h 28 min')
+	})
+
+	it('treats negative delays as zero', () => {
+		expect(formatDelay(-5000)).toBe('0 s')
+	})
+})
+
+describe('rateLimitStatusMessage', () => {
+	it('includes the remaining time', () => {
+		expect(rateLimitStatusMessage(90_000)).toBe('Rate limited by Spotify, retrying in 2 min')
 	})
 })

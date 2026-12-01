@@ -25,6 +25,26 @@ export const BACKOFF_MAX_MS = 15 * 60 * 1000
 export const RETRY_AFTER_MAX_MS = 24 * 60 * 60 * 1000
 
 /**
+ * Format a delay for a status message, e.g. "45 s", "12 min", "11 h 28 min".
+ */
+export function formatDelay(ms: number): string {
+	const totalSeconds = Math.max(Math.ceil(ms / 1000), 0)
+	if (totalSeconds < 60) return `${totalSeconds} s`
+	const totalMinutes = Math.ceil(totalSeconds / 60)
+	if (totalMinutes < 60) return `${totalMinutes} min`
+	const hours = Math.floor(totalMinutes / 60)
+	const minutes = totalMinutes % 60
+	return minutes ? `${hours} h ${minutes} min` : `${hours} h`
+}
+
+/**
+ * Status message shown while polling is paused for a rate limit.
+ */
+export function rateLimitStatusMessage(remainingMs: number): string {
+	return `Rate limited by Spotify, retrying in ${formatDelay(remainingMs)}`
+}
+
+/**
  * Parse a Retry-After header value (delay in seconds, or an HTTP date) into milliseconds.
  * @returns the delay, or undefined when the header is missing or unusable
  */
