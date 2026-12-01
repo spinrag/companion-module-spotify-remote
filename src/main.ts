@@ -7,7 +7,6 @@ import {
 	runEntrypoint,
 	SomeCompanionConfigField,
 } from '@companion-module/base'
-import PQueue from 'p-queue'
 import { GetConfigFields, DeviceConfig, DEFAULT_CONFIG, ensureRequiredConfigIsDefined } from './config.js'
 import { FeedbackId, GetFeedbacksList } from './feedback.js'
 import { DoAction, GetActionsList } from './actions.js'
@@ -16,7 +15,8 @@ import { SpotifyInstanceBase } from './types.js'
 import { UpgradeScripts } from './upgrades.js'
 import { authorizationCodeGrant, GenerateAuthorizeUrl, refreshAccessToken } from './api/auth.js'
 import { getMyCurrentPlaybackState } from './api/playback.js'
-import { formatApiError, isInvalidGrantError, RequestOptionsBase } from './api/util.js'
+import { formatApiError, isInvalidGrantError, isRateLimitError, RequestOptionsBase } from './api/util.js'
+import { parseRetryAfter, PollOutcome, PollScheduler } from './poll-scheduler.js'
 
 const AUTH_SCOPES = [
 	'user-read-playback-state',
@@ -36,12 +36,21 @@ class SpotifyInstance extends InstanceBase<DeviceConfig> implements SpotifyInsta
 
 	private accessToken: string | null = null
 
-	private pollTimer: NodeJS.Timeout | undefined
-
 	private activeVolumeAbort: AbortController | null = null
 
 	private readonly state: SpotifyState
-	private readonly pollQueue = new PQueue({ concurrency: 1 })
+	private readonly pollScheduler = new PollScheduler({
+		poll: async () => this.doPoll(),
+		getIntervals: () => ({
+			activeMs: this.config.pollInterval * 1000,
+			idleMs: this.config.idlePollInterval * 1000,
+		}),
+		onRateLimited: (delayMs) => {
+			const seconds = Math.ceil(delayMs / 1000)
+			this.log('warn', `Rate limited by Spotify, pausing polling for ${seconds} s`)
+			this.updateStatus(InstanceStatus.UnknownWarning, `Rate limited by Spotify, retrying in ${seconds} s`)
+		},
+	})
 
 	constructor(internal: unknown) {
 		super(internal)
@@ -54,6 +63,12 @@ class SpotifyInstance extends InstanceBase<DeviceConfig> implements SpotifyInsta
 	premuteVolume: number = 50
 
 	public async checkIfApiErrorShouldRetry(err: any): Promise<boolean> {
+		if (isRateLimitError(err)) {
+			// Never retry a 429 straight away, pause polling until Spotify allows requests again
+			this.pollScheduler.reportRateLimit(parseRetryAfter(err.headers?.['retry-after']))
+			return false
+		}
+
 		// Error Code 401 represents out of date token
 		if ('statusCode' in err && err.statusCode == '401') {
 			return this.performTokenRefresh()
@@ -253,22 +268,14 @@ class SpotifyInstance extends InstanceBase<DeviceConfig> implements SpotifyInsta
 	}
 
 	private restartPollTimer(): void {
-		if (this.pollTimer) {
-			clearInterval(this.pollTimer)
-			delete this.pollTimer
-		}
-
-		// ensureRequiredConfigIsDefined has already clamped pollInterval to a finite, bounded number
-		this.pollTimer = setInterval(() => this.queuePoll(), this.config.pollInterval * 1000)
+		// ensureRequiredConfigIsDefined has already clamped the intervals to finite, bounded numbers
+		this.pollScheduler.start()
 	}
 
 	async destroy(): Promise<void> {
 		this.log('debug', 'destroy')
 
-		if (this.pollTimer) {
-			clearInterval(this.pollTimer)
-			delete this.pollTimer
-		}
+		this.pollScheduler.stop()
 
 		if (this.activeVolumeAbort) {
 			this.activeVolumeAbort.abort()
@@ -288,8 +295,8 @@ class SpotifyInstance extends InstanceBase<DeviceConfig> implements SpotifyInsta
 						this.log('error', `Execute action failed: ${formatApiError(e)}`)
 					})
 					.then(() => {
-						// Do a poll asap, to catch the changes
-						this.queuePoll()
+						// Poll soon to catch the changes (skipped while rate limited)
+						this.pollScheduler.requestQuickPoll()
 					})
 			}
 		}
@@ -335,35 +342,29 @@ class SpotifyInstance extends InstanceBase<DeviceConfig> implements SpotifyInsta
 	private canPollOrPost(): boolean {
 		return !!this.accessToken
 	}
-	public queuePoll(): void {
-		if (this.pollQueue.size > 1) {
-			this.log('debug', `Poll queue overflow`)
+	/** Run one poll, called by the poll scheduler which ensures only one runs at a time */
+	private async doPoll(): Promise<PollOutcome> {
+		// If everything is populated we can do the poll
+		if (this.canPollOrPost()) {
+			try {
+				return await this.doPollPlaybackState()
+			} catch (e: any) {
+				this.log('debug', `Poll failed: ${e.toString()}`)
+				return 'idle'
+			}
 		} else {
-			this.log('debug', `queue poll`)
-			this.pollQueue
-				.add(async () => {
-					// If everything is populated we can do the poll
-					if (this.canPollOrPost()) {
-						try {
-							await this.doPollPlaybackState()
-						} catch (e: any) {
-							this.log('debug', `Poll failed: ${e.toString()}`)
-						}
-					} else {
-						this.updateStatus(InstanceStatus.BadConfig)
+			this.updateStatus(InstanceStatus.BadConfig)
 
-						this.setupOrRefreshAuthentication(false)
-					}
-				})
-				.catch((e) => {
-					this.log('debug', `Failed to queue poll: ${e.toString()}`)
-				})
+			this.setupOrRefreshAuthentication(false)
+
+			// Check again at the normal interval, as before adaptive polling
+			return 'active'
 		}
 	}
 
-	private async doPollPlaybackState() {
+	private async doPollPlaybackState(): Promise<PollOutcome> {
 		const reqOptions = this.getRequestOptionsBase()
-		if (!reqOptions) return
+		if (!reqOptions) return 'active'
 		try {
 			const data = await getMyCurrentPlaybackState(reqOptions)
 
@@ -422,15 +423,24 @@ class SpotifyInstance extends InstanceBase<DeviceConfig> implements SpotifyInsta
 			// Diff the state and inform companion of anything that changed
 			this.diffAndSavePlaybackState(newState)
 			this.updateStatus(InstanceStatus.Ok)
+
+			return newState?.isPlaying ? 'active' : 'idle'
 		} catch (err) {
+			if (isRateLimitError(err)) {
+				// Keep the last known state; the scheduler pauses polling and sets the status
+				await this.checkIfApiErrorShouldRetry(err)
+				return 'idle'
+			}
+
 			this.updateStatus(InstanceStatus.ConnectionFailure, 'Failed to query Api')
 
 			const retry = await this.checkIfApiErrorShouldRetry(err)
 			if (retry) {
-				this.queuePoll()
+				return 'retry'
 			} else {
 				// clear the playback state, as we don't know what is going on..
 				this.diffAndSavePlaybackState(null)
+				return 'idle'
 			}
 		}
 	}

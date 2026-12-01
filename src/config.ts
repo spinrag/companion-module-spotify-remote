@@ -1,10 +1,11 @@
 import type { SomeCompanionConfigField } from '@companion-module/base'
 
-export const DEFAULT_CONFIG: DeviceConfig = { pollInterval: 3 }
+export const DEFAULT_CONFIG: DeviceConfig = { pollInterval: 3, idlePollInterval: 60 }
 
 export const MIN_POLL_INTERVAL = 1
 // Must stay well below setInterval's 2^31-1 ms limit, beyond which Node fires every 1 ms
 export const MAX_POLL_INTERVAL = 3600
+export const MIN_IDLE_POLL_INTERVAL = 10
 
 export interface DeviceConfig {
 	clientId?: string
@@ -15,6 +16,7 @@ export interface DeviceConfig {
 	deviceId?: string
 	authURL?: string
 	pollInterval: number
+	idlePollInterval: number
 }
 
 export function GetConfigFields(activeDeviceId: string | null | undefined): SomeCompanionConfigField[] {
@@ -54,7 +56,7 @@ export function GetConfigFields(activeDeviceId: string | null | undefined): Some
 			type: 'number',
 			id: 'pollInterval',
 			width: 6,
-			label: 'API Poll Interval (seconds)',
+			label: 'API Poll Interval while playing (seconds)',
 			default: DEFAULT_CONFIG.pollInterval,
 			min: MIN_POLL_INTERVAL,
 			max: MAX_POLL_INTERVAL,
@@ -65,9 +67,31 @@ export function GetConfigFields(activeDeviceId: string | null | undefined): Some
 			width: 6,
 			label: '',
 			value:
-				'This is how often the module will poll the Spotify API for updates. Default is 3 seconds. This may need to be increased if reaching the api rate limit.',
+				'This is how often the module will poll the Spotify API for updates while music is playing. Default is 3 seconds. This may need to be increased if reaching the api rate limit.',
+		},
+		{
+			type: 'number',
+			id: 'idlePollInterval',
+			width: 6,
+			label: 'API Poll Interval while idle (seconds)',
+			default: DEFAULT_CONFIG.idlePollInterval,
+			min: MIN_IDLE_POLL_INTERVAL,
+			max: MAX_POLL_INTERVAL,
+		},
+		{
+			type: 'static-text',
+			id: '_idle_poll_info_',
+			width: 6,
+			label: '',
+			value:
+				'How often to poll when playback is paused, stopped or there is no active device. Default is 60 seconds. The module still polls about 1 second after any of its actions.',
 		},
 	]
+}
+
+function clampInterval(raw: unknown, min: number, max: number, fallback: number): number {
+	const parsed = Number(raw)
+	return Number.isFinite(parsed) && parsed > 0 ? Math.min(Math.max(parsed, min), max) : fallback
 }
 
 export function ensureRequiredConfigIsDefined(config: DeviceConfig): boolean {
@@ -75,13 +99,22 @@ export function ensureRequiredConfigIsDefined(config: DeviceConfig): boolean {
 
 	// Older configs stored this from a textinput, so it may be any string
 	const rawPollInterval: unknown = config.pollInterval
-	const parsedPollInterval = Number(rawPollInterval)
-	const pollInterval =
-		Number.isFinite(parsedPollInterval) && parsedPollInterval > 0
-			? Math.min(Math.max(parsedPollInterval, MIN_POLL_INTERVAL), MAX_POLL_INTERVAL)
-			: DEFAULT_CONFIG.pollInterval
+	const pollInterval = clampInterval(rawPollInterval, MIN_POLL_INTERVAL, MAX_POLL_INTERVAL, DEFAULT_CONFIG.pollInterval)
 	if (pollInterval !== rawPollInterval) {
 		config.pollInterval = pollInterval
+		changed = true
+	}
+
+	// Configs from before adaptive polling don't have this, so it falls back to the default
+	const rawIdlePollInterval: unknown = config.idlePollInterval
+	const idlePollInterval = clampInterval(
+		rawIdlePollInterval,
+		MIN_IDLE_POLL_INTERVAL,
+		MAX_POLL_INTERVAL,
+		DEFAULT_CONFIG.idlePollInterval,
+	)
+	if (idlePollInterval !== rawIdlePollInterval) {
+		config.idlePollInterval = idlePollInterval
 		changed = true
 	}
 

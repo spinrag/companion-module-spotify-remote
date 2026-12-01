@@ -5,6 +5,15 @@ export const SpotifyBaseUrl = 'https://api.spotify.com'
 export const SpotifyAuthUrl = 'https://accounts.spotify.com'
 export const DefaultTimeout = 10000
 
+/**
+ * got retries 429 responses by default (up to twice, waiting for Retry-After). With several
+ * connections sharing one Spotify app that only adds to the rate limit, so 429 is left out here
+ * and handled by the module's poll back-off instead.
+ */
+const RetryOptions = {
+	statusCodes: [408, 413, 500, 502, 503, 504, 521, 522, 524],
+}
+
 export async function doGetRequest<T>(
 	reqOptions: RequestOptionsBase,
 	pathname: string,
@@ -21,6 +30,7 @@ export async function doGetRequest<T>(
 				request: DefaultTimeout,
 			},
 			hooks: {},
+			retry: RetryOptions,
 			searchParams: queryParams,
 		}),
 	)
@@ -45,6 +55,7 @@ export async function doPutRequest(
 				request: DefaultTimeout,
 			},
 			hooks: {},
+			retry: RetryOptions,
 			searchParams: queryParams,
 			json: body,
 		}),
@@ -67,6 +78,7 @@ export async function doPostRequest(
 				request: DefaultTimeout,
 			},
 			hooks: {},
+			retry: RetryOptions,
 			searchParams: queryParams,
 		}),
 	)
@@ -183,6 +195,11 @@ export function isInvalidGrantError(err: unknown): boolean {
 	}
 
 	return !!body && typeof body === 'object' && (body as { error?: unknown }).error === 'invalid_grant'
+}
+
+/** Detect a rate limit response (HTTP 429) from one of the doRequest helpers */
+export function isRateLimitError(err: unknown): err is ApiError {
+	return !!err && typeof err === 'object' && Number((err as { statusCode?: unknown }).statusCode) === 429
 }
 
 export interface RequestOptionsBase {
