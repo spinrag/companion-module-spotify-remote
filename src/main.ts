@@ -16,6 +16,7 @@ import { UpgradeScripts } from './upgrades.js'
 import { authorizationCodeGrant, GenerateAuthorizeUrl, refreshAccessToken } from './api/auth.js'
 import { getMyCurrentPlaybackState } from './api/playback.js'
 import { formatApiError, isInvalidGrantError, isRateLimitError, RequestOptionsBase } from './api/util.js'
+import { describePlaybackItem } from './playback-item.js'
 import { formatDelay, parseRetryAfter, PollOutcome, PollScheduler, rateLimitStatusMessage } from './poll-scheduler.js'
 
 const AUTH_SCOPES = [
@@ -393,25 +394,7 @@ class SpotifyInstance extends InstanceBase<DeviceConfig> implements SpotifyInsta
 				}
 
 				if (data.body.item) {
-					newState.trackInfo = {
-						durationMs: data.body.item.duration_ms,
-						name: data.body.item.name,
-						artistName: null,
-						albumName: null,
-						albumImageUrl: null,
-					}
-
-					if ('artists' in data.body.item) {
-						const rawArtists = data.body.item.artists
-						newState.trackInfo.artistName = rawArtists.map((a) => a.name).join(', ')
-					}
-
-					if ('album' in data.body.item) {
-						const rawAlbum = data.body.item.album
-						newState.trackInfo.albumName = rawAlbum.name
-
-						if (rawAlbum.images.length > 0) newState.trackInfo.albumImageUrl = rawAlbum.images[0].url
-					}
+					newState.trackInfo = describePlaybackItem(data.body.item)
 				}
 
 				if (data.body.device) {

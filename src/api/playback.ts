@@ -25,7 +25,8 @@ export async function addItemToQueue(
 export async function getMyCurrentPlaybackState(
 	reqOptions: RequestOptionsBase,
 ): Promise<Response<SpotifyApi.CurrentPlaybackResponse | undefined>> {
-	return doGetRequest(reqOptions, '/v1/me/player')
+	// Ask for podcast episodes too; without this Spotify reports no item while an episode plays
+	return doGetRequest(reqOptions, '/v1/me/player', { additional_types: 'track,episode' })
 }
 
 export async function skipToNext(reqOptions: RequestOptionsBase, options?: DeviceOptions): Promise<Response<void>> {
